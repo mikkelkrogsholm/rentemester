@@ -2044,5 +2044,14 @@
     "limitations": [
       "Existing pending semantic sources remain pending."
     ]
+  },
+  "release_0_7_0_semantic_refresh": {
+    "source": "CHANGELOG.md",
+    "source_sha256": "bba04806a4dd8801c7e16fcf7fd1a26e941e266d819c84322a52d067c59d20dd",
+    "method": "Scoped native semantic extraction with Graphify build_merge validation following graphify update .",
+    "coverage": "0.7.0 entry, lines 9-27. Existing changelog locations refreshed. Other pending sources unchanged.",
+    "new_nodes": 4,
+    "new_edges": 4,
+    "native_token_usage": "unavailable"
   }
 }

@@ -6,6 +6,26 @@ følger [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-17
+
+### Added
+
+- CLI og MCP kan angive købers ordreposition som tekst i `lines[].orderLineId`.
+  OIOUBL 2.02 og 2.1 bevarer foranstillede nuller og knytter positionen til
+  `buyer.orderReference`. Uden position bevares den hidtidige XML.
+
+### Fixed
+
+- OIOUBL accepterer Danske Banks fælles IBAN-bankkode 3000 for reg.nr. 3409
+  ved matchende BIC og kontonummer. Det lokale reg.nr. bevares i XML.
+- Kontrollen afviser forkerte IBAN-kontrolcifre, ugyldige ordrereferencer
+  og ordrepositioner uden ordrenummer. Udelad ukendte referencer frem for
+  at sende tomme felter eller testværdier.
+
+### Security
+
+- Opdaterede React Router, `cross-spawn`, `semver` og `ws` med sikkerhedsrettelser.
+
 ## [0.6.0] - 2026-11-23
 
 ### Added
