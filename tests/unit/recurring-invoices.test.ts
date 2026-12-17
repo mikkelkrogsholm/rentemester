@@ -1,5 +1,5 @@
 // Tests: src/core/recurring-invoices.ts
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -328,27 +328,33 @@ describe("recurring invoice generation", () => {
         currency: "DKK",
       },
     }));
-    const rejected = generateRecurringInvoice(db, root, {
-      templateId: template.templateId!, asOfDate: "2026-05-16",
-    });
-    expect(rejected.ok).toBe(false);
-    expect(rejected.errors.join(" ")).toContain("VIES lookup not yet performed");
-    expect(db.query("SELECT COUNT(*) AS n FROM recurring_invoice_generation_claims").get()).toEqual({ n: 0 });
-    expect(db.query("SELECT COUNT(*) AS n FROM documents WHERE document_type = 'issued_invoice'").get()).toEqual({ n: 0 });
+    // VIES expiry is checked against the clock, independently of asOfDate.
+    setSystemTime(new Date("2026-05-16T12:00:00.000Z"));
+    try {
+      const rejected = generateRecurringInvoice(db, root, {
+        templateId: template.templateId!, asOfDate: "2026-05-16",
+      });
+      expect(rejected.ok).toBe(false);
+      expect(rejected.errors.join(" ")).toContain("VIES lookup not yet performed");
+      expect(db.query("SELECT COUNT(*) AS n FROM recurring_invoice_generation_claims").get()).toEqual({ n: 0 });
+      expect(db.query("SELECT COUNT(*) AS n FROM documents WHERE document_type = 'issued_invoice'").get()).toEqual({ n: 0 });
 
-    storeViesValidation(db, {
-      vatOrCvr: "DE123456789", valid: true,
-      validatedAt: "2026-05-15T00:00:00.000Z",
-      expiresAt: "2026-12-15T00:00:00.000Z",
-    });
-    const repaired = generateRecurringInvoice(db, root, {
-      templateId: template.templateId!, asOfDate: "2026-05-16",
-    });
-    expect(repaired.ok).toBe(true);
-    expect(repaired.created).toBe(true);
-    expect(db.query("SELECT COUNT(*) AS n FROM recurring_invoice_generation_claims").get()).toEqual({ n: 1 });
-    db.close();
-    rmSync(root, { recursive: true, force: true });
+      storeViesValidation(db, {
+        vatOrCvr: "DE123456789", valid: true,
+        validatedAt: "2026-05-15T00:00:00.000Z",
+        expiresAt: "2026-12-15T00:00:00.000Z",
+      });
+      const repaired = generateRecurringInvoice(db, root, {
+        templateId: template.templateId!, asOfDate: "2026-05-16",
+      });
+      expect(repaired.ok).toBe(true);
+      expect(repaired.created).toBe(true);
+      expect(db.query("SELECT COUNT(*) AS n FROM recurring_invoice_generation_claims").get()).toEqual({ n: 1 });
+    } finally {
+      setSystemTime();
+      db.close();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test("attributes issue, render and generation audits to the scheduler actor", () => {

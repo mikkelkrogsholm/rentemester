@@ -40,7 +40,18 @@ export type InvoicePayload = {
    * ("piece") in the e-invoice export; set per payload to override.
    */
   unitCode?: string;
-  lines?: Array<{ description?: string; quantity?: number; unitPriceExVat?: number; lineTotalExVat?: number; unitCode?: string; taxClassification?: VatLineClassification; vatRate?: number; reverseChargeBasis?: string }>;
+  lines?: Array<{
+    description?: string;
+    quantity?: number;
+    unitPriceExVat?: number;
+    lineTotalExVat?: number;
+    unitCode?: string;
+    /** Buyer's position on buyer.orderReference. Omit when unknown. */
+    orderLineId?: string;
+    taxClassification?: VatLineClassification;
+    vatRate?: number;
+    reverseChargeBasis?: string;
+  }>;
   totals?: {
     netAmount?: number;
     vatRate?: number;
@@ -107,6 +118,24 @@ function hasLineDescriptions(lines: InvoicePayload["lines"]) {
 
 function normalizedCurrency(payload: InvoicePayload) {
   return normalizeCurrency(payload.currency);
+}
+
+/** OIOUBL F-INV142/153. Only the buyer can identify a purchase order line. */
+export function validateInvoiceOrderReferences(payload: InvoicePayload): string[] {
+  const errors: string[] = [];
+  const order = payload.buyer?.orderReference;
+  const validId = (id: unknown) => hasText(id) && !/[\p{Cc}\p{Cs}\uFFFE\uFFFF]/u.test(id)
+    && !/^(test|demo|placeholder|dummy|n\/?a)$/i.test(id.trim());
+  const validOrder = validId(order);
+  if (order !== undefined && !validOrder) errors.push("buyer.orderReference must be a valid order identifier");
+  if (Array.isArray(payload.lines)) {
+    for (const [index, { orderLineId }] of payload.lines.entries()) {
+      if (orderLineId === undefined) continue;
+      if (!validId(orderLineId)) errors.push(`lines[${index}].orderLineId must be a valid buyer order line identifier`);
+      if (!validOrder) errors.push(`lines[${index}].orderLineId requires buyer.orderReference`);
+    }
+  }
+  return errors;
 }
 
 export function validateInvoice(payload: InvoicePayload): InvoiceValidationResult {
@@ -227,6 +256,7 @@ export function validateInvoice(payload: InvoicePayload): InvoiceValidationResul
       }
     }
   }
+  errors.push(...validateInvoiceOrderReferences(payload));
   errors.push(...taxProjection.errors);
 
   const lineSum = Array.isArray(payload.lines)
