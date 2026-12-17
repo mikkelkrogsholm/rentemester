@@ -6,9 +6,11 @@ import { join } from "node:path";
 import { openDb, migrate } from "../../src/core/db";
 import { ensureCompanyDirs } from "../../src/core/paths";
 import { issueInvoice } from "../../src/core/issued-invoices";
-import { buildPublicEInvoiceOioUblXml, exportPublicEInvoiceOioUbl, transmitPublicEInvoicePeppol, validateOioUblPayload } from "../../src/core/public-einvoice";
+import { validateInvoice } from "../../src/core/invoice";
+import { approvedOioUblXml, buildPublicEInvoiceOioUblXml, exportPublicEInvoiceOioUbl, transmitPublicEInvoicePeppol, validateOioUblPayload } from "../../src/core/public-einvoice";
 
 const account = { registrationNo: "1234", accountNo: "5678901234", iban: "DK6712345678901234", bic: "SYNFDKKK" };
+const sharedCodeAccount = { registrationNo: "3409", accountNo: "456789", iban: "DK2030000000456789", bic: "DABADKKK" };
 const invoice = {
   invoiceType: "full" as const, issueDate: "2026-05-16", dueDate: "2026-06-16", currency: "DKK",
   seller: { name: "Synthetic Seller", address: "Synthetic Road 1", vatOrCvr: "DK12345678" },
@@ -39,6 +41,54 @@ describe("OIOUBL payment from issued evidence", () => {
       expect(xml).toContain(`<cbc:PayableAmount currencyID="DKK">${exempt ? "100.00" : "125.00"}</cbc:PayableAmount>`);
     });
   }
+  test("a shared IBAN code requires the documented local branch, BIC and same account", () => {
+    const errors = (payment: typeof sharedCodeAccount) => validateOioUblPayload("2026-0001", { ...invoice, payment }, invoice.buyer.eanNumber);
+    expect(errors(sharedCodeAccount)).toEqual([]);
+    expect(errors({ ...sharedCodeAccount, bic: "DABADKKKXXX", accountNo: "0000456789" })).toEqual([]);
+    for (const change of [
+      { registrationNo: "3408" }, { accountNo: "456780" }, { iban: "DK5530010000456789" },
+      { bic: "SYNFDKKK" }, { bic: "DABADKKKABC" }, { bic: "" },
+    ]) expect(errors({ ...sharedCodeAccount, ...change }).join(" ")).toContain("conflicts");
+    expect(errors({ ...sharedCodeAccount, iban: "DK2130000000456789" }).join(" ")).toContain("checksum");
+    expect(errors({ ...sharedCodeAccount, iban: "DK203000000045678" }).join(" ")).toContain("format");
+    // 00 and 97 give the same remainder, but only 97 is the calculated check pair.
+    expect(errors({ ...sharedCodeAccount, accountNo: "456761", iban: "DK9730000000456761" })).toEqual([]);
+    expect(errors({ ...sharedCodeAccount, accountNo: "456761", iban: "DK0030000000456761" }).join(" ")).toContain("checksum");
+  });
+  test("order positions belong to the buyer and only appear on identified lines", () => {
+    const line = { ...invoice.lines[0]!, orderLineId: "0010" };
+    const payload = {
+      ...invoice, payment: account, lines: [line, invoice.lines[0]!],
+      totals: { netAmount: 200, vatRate: 0.25, vatAmount: 50, grossAmount: 250 },
+    };
+    expect(validateInvoice(payload).ok).toBe(true);
+    for (const version of ["2.02", "2.1"] as const) {
+      const xml = buildPublicEInvoiceOioUblXml("2026-0001", payload, undefined, version);
+      const lines = xml.split("<cac:InvoiceLine>").slice(1);
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toContain("<cbc:LineID>0010</cbc:LineID>");
+      expect(lines[0]).toContain("<cac:OrderReference>\n        <cbc:ID>ORDER-789</cbc:ID>");
+      expect(lines[1]).not.toContain("OrderLineReference");
+      const noOrder = { ...invoice, payment: account, buyer: { ...invoice.buyer, orderReference: undefined } };
+      expect(buildPublicEInvoiceOioUblXml("2026-0001", noOrder, undefined, version)).not.toMatch(/cac:Order(Line)?Reference/);
+    }
+    for (const invalid of [
+      { ...payload, buyer: { ...invoice.buyer, orderReference: undefined } },
+      ...["", " ", "TEST", "demo", "10\u0000"].map((orderLineId) => ({ ...payload, lines: [{ ...line, orderLineId }, invoice.lines[0]!] })),
+    ]) {
+      expect(validateInvoice(invalid).errors.join(" ")).toContain("orderLineId");
+      expect(validateOioUblPayload("2026-0001", invalid, invoice.buyer.eanNumber).join(" ")).toContain("orderLineId");
+    }
+  });
+  test("a header-only approval is never reused for newly supplied line references", () => {
+    const payload = { ...invoice, payment: account };
+    const xml = buildPublicEInvoiceOioUblXml("2026-0001", payload, undefined, "2.1");
+    expect(xml).not.toContain("OrderLineReference");
+    const hash = createHash("sha256").update(xml).digest("hex");
+    expect(approvedOioUblXml("2026-0001", payload, new Uint8Array(), hash)).toBe(xml);
+    const changed = { ...payload, lines: [{ ...invoice.lines[0]!, orderLineId: "10" }] };
+    expect(approvedOioUblXml("2026-0001", changed, new Uint8Array(), hash)).toBeUndefined();
+  });
   test("short Danish account numbers are left padded without changing the account", () => {
     const payload = { ...invoice, payment: { registrationNo: "1234", accountNo: "456789" } };
     expect(validateOioUblPayload("2026-0001", payload, payload.buyer.eanNumber)).toEqual([]);
@@ -70,6 +120,9 @@ describe("OIOUBL payment from issued evidence", () => {
         { ...invoice, payment: { ...account, type: "FIK" } },
         { ...invoice, payment: { registrationNo: "1234", accountNo: "12345678901" } },
         { ...invoice, payment: account, buyer: { ...invoice.buyer, buyerReference: "TEST" } },
+        { ...invoice, payment: account, buyer: { ...invoice.buyer, buyerReference: "Demo" } },
+        { ...invoice, payment: account, buyer: { ...invoice.buyer, orderReference: " " } },
+        { ...invoice, payment: account, lines: [{ ...invoice.lines[0], orderLineId: 10 }] },
         { ...invoice, payment: account, buyer: { ...invoice.buyer, buyerReference: "", orderReference: "ORDER-789" } },
       ];
       let sends = 0;

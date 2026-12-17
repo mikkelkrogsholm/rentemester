@@ -20,28 +20,29 @@ import { digisenseAccessPointIdentity, digisenseProviderBinding } from "../../sr
 const payload = {
   invoiceType: "full" as const, issueDate: "2026-05-16", dueDate: "2026-06-16", currency: "DKK",
   seller: { name: "Synthetic Seller", address: "Synthetic Road 1", vatOrCvr: "DK12345678" },
-  buyer: { name: "Synthetic Buyer", address: "Synthetic Road 2", eanNumber: "5790000000013", publicRecipient: true, buyerReference: "BUYER-ABC", orderReference: "ORDER-789" },
-  lines: [{ description: "Synthetic service", quantity: 1, unitPriceExVat: 100, lineTotalExVat: 100 }],
+  buyer: { name: "Synthetic Buyer", address: "Synthetic Road 2", eanNumber: "5790000000013", publicRecipient: true, buyerReference: "BUYER-ABC", orderReference: "4567890123" },
+  lines: [{ description: "Synthetic service", orderLineId: "10", quantity: 1, unitPriceExVat: 100, lineTotalExVat: 100 }],
   totals: { netAmount: 100, vatRate: 0.25, vatAmount: 25, grossAmount: 125 },
 };
 function setup() {
   const root = mkdtempSync(join(tmpdir(), "synthetic-approved-interface-"));
   const db = openDb(ensureCompanyDirs(root).db); migrate(db); seedAccounts(db);
   db.run("INSERT INTO companies (id,name,cvr) VALUES (1,'Synthetic Seller','DK12345678')");
-  db.run("INSERT INTO bank_accounts (slug,name,currency,registration_no,account_no) VALUES ('synthetic','Synthetic bank','DKK','1234','5678901234')");
+  db.run("INSERT INTO bank_accounts (slug,name,currency,registration_no,account_no,iban,bic) VALUES ('synthetic','Synthetic bank','DKK','3409','456789','DK2030000000456789','DABADKKK')");
   saveDigisenseCompany(db, { companyKey: "synthetic-key", companyType: { type: "DK:CVR", id: "DK12345678" }, companyName: "Synthetic Seller" });
   saveDigisenseSecretConfig(root, { apiLicenseKey: "synthetic-key", environment: "test" });
   writeFileSync(join(root, "config", "policy.yaml"), "actor_allowlist:\n  - user:synthetic\n  - agent:synthetic/1\n");
-  const pdf = renderDocumentPdf({ title: "Synthetic", date: payload.issueDate, footer: "", html: "<main><p>2026-0001 2026-05-16 2026-06-16 Synthetic Seller Synthetic Road 1 DK12345678 Synthetic Buyer Synthetic Road 2 5790000000013 BUYER-ABC ORDER-789 Synthetic service DKK 100,00 25% 25,00 125,00 1234 5678901234</p></main>" });
+  const pdf = renderDocumentPdf({ title: "Synthetic", date: payload.issueDate, footer: "", html: "<main><p>2026-0001 2026-05-16 2026-06-16 Synthetic Seller Synthetic Road 1 DK12345678 Synthetic Buyer Synthetic Road 2 5790000000013 BUYER-ABC 4567890123 position 10 Synthetic service DKK 100,00 25% 25,00 125,00 3409 456789</p></main>" });
   const path = join(root, "invoices", "drafts", "synthetic.pdf"); writeFileSync(path, pdf);
   return { root, db, pdf, path, close() { db.close(); rmSync(root, { recursive: true, force: true }); } };
 }
 function checkArtifact(xml: string, hash: string) {
   expect(createHash("sha256").update(xml).digest("hex")).toBe(hash);
-  expect(xml).toContain("<cbc:ID>5678901234</cbc:ID>");
-  expect(xml).toContain("<cbc:ID>1234</cbc:ID>");
+  expect(xml).toContain("<cbc:ID>0000456789</cbc:ID>");
+  expect(xml).toContain("<cbc:ID>3409</cbc:ID>");
   expect(xml).toContain("<cbc:ID>BUYER-ABC</cbc:ID>");
-  expect(xml).toContain("<cbc:ID>ORDER-789</cbc:ID>");
+  expect(xml).toContain("<cac:OrderReference>\n    <cbc:ID>4567890123</cbc:ID>");
+  expect(xml).toContain("<cac:OrderLineReference>\n      <cbc:LineID>10</cbc:LineID>\n      <cac:OrderReference>\n        <cbc:ID>4567890123</cbc:ID>");
   expect(xml).not.toContain("EmbeddedDocumentBinaryObject");
 }
 
@@ -98,6 +99,10 @@ describe("synthetic approved DigiSense interfaces", () => {
       };
       const pre = await invoke(["invoice", "preflight-approved-pdf", "--input", input, "--approved-pdf", f.path, "--attachment-policy", "none", "--confirm", "yes"]);
       const issued = await invoke(["invoice", "issue", "--input", input, "--approved-pdf", f.path, "--preflight-id", pre.preflightId, "--pdf-reviewed", "yes", "--confirm", "yes"]);
+      const outPath = join(f.root, "invoice.xml");
+      const exported = await invoke(["invoice", "export-public-oioubl", "--invoice-number", issued.invoiceNumber, "--out", outPath]);
+      expect(exported.sha256).toBe(pre.xmlSha256);
+      checkArtifact(readFileSync(outPath, "utf8"), pre.xmlSha256);
       await invoke(["invoice", "post", "--invoice-number", issued.invoiceNumber]);
       await invoke(["invoice", "transmit-digisense", "--invoice-number", issued.invoiceNumber, "--confirm", "yes"]);
       expect(readFileSync(issued.pdfStoredPath)).toEqual(f.pdf);
@@ -128,10 +133,20 @@ describe("synthetic approved DigiSense interfaces", () => {
       server.server.getClientVersion = () => ({ name: "synthetic", version: "1" });
       registerInvoiceIssuanceTools(server); registerEfakturaTools(server);
       const registered = (server as any)._registeredTools;
-      const call = async (name: string, args: object) => (await registered[name].handler({ company: f.root, ...args }, { signal: new AbortController().signal })).structuredContent;
+      const call = async (name: string, args: object) => {
+        const tool = registered[name];
+        const parsed = tool.inputSchema.parse({ company: f.root, ...args });
+        return (await tool.handler(parsed, { signal: new AbortController().signal })).structuredContent;
+      };
       const pre = await call("invoice_preflight_approved_pdf", { payload, approvedPdfPath: f.path, attachmentPolicy: "none", confirm: true });
       if (!pre.ok) throw new Error(JSON.stringify(pre));
-      const issued = await call("invoice_issue", { payload, approvedPdfPath: f.path, preflightId: pre.data.preflightId, pdfReviewed: true, confirm: true });
+      expect(pre.data.payload.lines[0].orderLineId).toBe("10");
+      const approval = { approvedPdfPath: f.path, preflightId: pre.data.preflightId, pdfReviewed: true, confirm: true };
+      const changed = { ...payload, lines: [{ ...payload.lines[0], orderLineId: "20" }] };
+      const rejected = await call("invoice_issue", { payload: changed, ...approval });
+      expect(rejected.ok).toBe(false);
+      expect(rejected.errors.join(" ")).toContain("changed since preflight");
+      const issued = await call("invoice_issue", { payload, ...approval });
       if (!issued.ok) throw new Error(JSON.stringify(issued));
       const posted = await call("invoice_post", { documentId: issued.data.documentId, confirm: true });
       if (!posted.ok) throw new Error(JSON.stringify(posted));

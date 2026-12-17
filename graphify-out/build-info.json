@@ -2029,5 +2029,20 @@
     "new_nodes": 5,
     "new_edges": 5,
     "native_token_usage": "unavailable"
+  },
+  "oioubl_753_semantic_refresh": {
+    "source": "docs/efaktura-digisense.md",
+    "source_sha256": "be88e54e051723c69f08c024c546c7d10e1eee496ba1864eed5cba501b63f009",
+    "method": "Native semantic extraction and Graphify build_merge validation following graphify update .",
+    "coverage": "Changed bank, buyer order positions and synthetic XML verification passages only. Source locations refreshed for the nine existing payment and reference concepts. No other sources re-extracted.",
+    "updated_concepts": [
+      "docs_efaktura_digisense_danish_bank_payment",
+      "docs_efaktura_digisense_buyer_and_order_references",
+      "docs_efaktura_digisense_repeat_synthetic_validation"
+    ],
+    "native_token_usage": "unavailable",
+    "limitations": [
+      "Existing pending semantic sources remain pending."
+    ]
   }
 }

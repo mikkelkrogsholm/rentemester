@@ -31,6 +31,7 @@ const invoiceLineSchema = z.object({
     .describe(
       "Line total excluding VAT, in kroner (decimal DKK). Must equal quantity * unitPriceExVat.",
     ),
+  orderLineId: z.string().min(1).optional().describe("Buyer's purchase order line identifier, e.g. '10'. Requires buyer.orderReference. Omit if unknown."),
   unitCode: z.string().optional().describe("OIOUBL unit code, such as EA."),
   taxClassification: z.enum(["taxable", "exempt", "reverse_charge"]).optional().describe("Explicit VAT classification for this invoice line."),
   vatRate: z.number().optional().describe("Line VAT rate as a fraction, for example 0.25."),

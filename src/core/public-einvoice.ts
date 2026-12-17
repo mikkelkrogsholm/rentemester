@@ -4,7 +4,7 @@ import { writeFileSync } from "node:fs";
 import type { Database } from "bun:sqlite";
 import { insertAuditLog } from "./actor";
 import { normalizeEanNumber } from "./ean";
-import type { InvoicePayload } from "./invoice";
+import { type InvoicePayload, validateInvoiceOrderReferences } from "./invoice";
 import { formatAmount, roundDkk, sumDkk } from "./money";
 import { projectVatLines } from "./vat-lines";
 import { snapshotRegisteredDocumentEvidence } from "./document-storage";
@@ -291,16 +291,26 @@ function invoiceBankPayment(payload: InvoicePayload): { payment?: BankPayment; e
     if (!iban.startsWith("DK")) errors.push("only Danish IBAN accounts are supported for OIOUBL");
     if (!/^[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}$/.test(iban) || (iban.startsWith("DK") && !/^DK[0-9]{16}$/.test(iban))) errors.push("payment IBAN has an invalid format");
     else {
-      const rearranged = iban.slice(4) + iban.slice(0, 4);
+      // Compare the calculated check digits. Testing remainder 1 alone also
+      // admits non-canonical pairs (00/01/99) for some accounts.
+      const rearranged = iban.slice(4) + iban.slice(0, 2) + "00";
       let rem = 0;
       for (const c of rearranged) for (const digit of (/[A-Z]/.test(c) ? String(c.charCodeAt(0) - 55) : c)) rem = (rem * 10 + Number(digit)) % 97;
-      if (rem !== 1) errors.push("payment IBAN has an invalid checksum");
+      if (Number(iban.slice(2, 4)) !== 98 - rem) errors.push("payment IBAN has an invalid checksum");
     }
   }
   if (bic && (!/^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(bic) || (iban.startsWith("DK") && bic.slice(4, 6) !== "DK"))) errors.push("payment BIC has an invalid format or country");
   if (reg || account) {
     if (!/^\d{4}$/.test(reg) || !/^\d{10}$/.test(account) || /^0+$/.test(reg) || /^0+$/.test(account)) errors.push("payment requires a 4-digit registration number and 10-digit Danish account number");
-    if (iban && (!iban.startsWith("DK") || iban.slice(4) !== reg + account)) errors.push("payment IBAN conflicts with the Danish bank account");
+    if (iban) {
+      const bankCode = iban.slice(4, 8);
+      // A shared IBAN code is evidence only for the documented branch/BIC pair
+      // (docs/efaktura-digisense.md). Never substitute it for the domestic branch.
+      const sharedCode = bankCode === "3000" && reg === "3409" && (bic === "DABADKKK" || bic === "DABADKKKXXX");
+      if (!iban.startsWith("DK") || iban.slice(8) !== account || (bankCode !== reg && !sharedCode)) {
+        errors.push("payment IBAN conflicts with the Danish bank account");
+      }
+    }
     if ((payload.currency ?? "DKK").trim().toUpperCase() !== "DKK") errors.push("Danish domestic payment requires DKK currency");
     return { payment: errors.length ? undefined : { code: "42", channel: "DK:BANK", account, branch: reg, ...(bic ? { bic } : {}) }, errors };
   }
@@ -338,9 +348,10 @@ export function validateOioUblPayload(invoiceNumber: string, payload: InvoicePay
     errors.push(`invoice ${invoiceNumber} seller.vatOrCvr must be a Danish 8-digit CVR for EndpointID schemeID DK:CVR`);
   }
   if (!hasText(payload.buyer?.buyerReference)) errors.push(`invoice ${invoiceNumber} requires an explicit buyer personal reference for OIOUBL Contact/ID`);
-  for (const [label, value] of [["seller.name", payload.seller?.name], ["buyer.name", payload.buyer?.name], ["buyer.buyerReference", payload.buyer?.buyerReference], ["buyer.orderReference", payload.buyer?.orderReference]] as const) {
-    if (hasText(value) && /^(test|placeholder|dummy|n\/?a)$/i.test(value.trim())) errors.push(`invoice ${invoiceNumber} ${label} contains a placeholder`);
+  for (const [label, value] of [["seller.name", payload.seller?.name], ["buyer.name", payload.buyer?.name], ["buyer.buyerReference", payload.buyer?.buyerReference]] as const) {
+    if (hasText(value) && /^(test|demo|placeholder|dummy|n\/?a)$/i.test(value.trim())) errors.push(`invoice ${invoiceNumber} ${label} contains a placeholder`);
   }
+  errors.push(...validateInvoiceOrderReferences(payload).map((error) => `invoice ${invoiceNumber} ${error}`));
   errors.push(...invoiceBankPayment(payload).errors.map((error) => `invoice ${invoiceNumber} ${error}`));
   if (!hasText(payload.buyer?.name)) errors.push(`invoice ${invoiceNumber} is missing buyer.name required for OIOUBL handoff`);
   if (!hasText(payload.buyer?.address)) errors.push(`invoice ${invoiceNumber} is missing buyer.address required for OIOUBL handoff`);
@@ -456,6 +467,14 @@ export function buildPublicEInvoiceOioUblXml(invoiceNumber: string, payload: Inv
       xmlTag("cbc:ID", index + 1, "    "),
       xmlTagWithAttrs("cbc:InvoicedQuantity", { unitCode: resolveUnitCode(payload, line) }, line.quantity, "    "),
       xmlTagWithAttrs("cbc:LineExtensionAmount", { currencyID: currency }, formatAmount(line.lineTotalExVat), "    "),
+      ...(hasText(line.orderLineId) && hasText(payload.buyer?.orderReference) ? [
+        "    <cac:OrderLineReference>",
+        xmlTag("cbc:LineID", line.orderLineId, "      "),
+        "      <cac:OrderReference>",
+        xmlTag("cbc:ID", payload.buyer.orderReference, "        "),
+        "      </cac:OrderReference>",
+        "    </cac:OrderLineReference>",
+      ] : []),
       "    <cac:TaxTotal>",
       xmlTagWithAttrs("cbc:TaxAmount", { currencyID: currency }, formatAmount(lineVatAmount), "      "),
       "      <cac:TaxSubtotal>",
@@ -503,7 +522,7 @@ export function buildPublicEInvoiceOioUblXml(invoiceNumber: string, payload: Inv
     xmlTag("cbc:DocumentCurrencyCode", currency, "  "),
     // UBL 2.1 carries BuyerReference; 2.02 carries the personal reference in Contact/ID.
     ...(version === "2.1" ? [xmlTag("cbc:BuyerReference", payload.buyer?.buyerReference, "  ")] : []),
-    payload.buyer?.orderReference
+    hasText(payload.buyer?.orderReference)
       ? [
           "  <cac:OrderReference>",
           xmlTag("cbc:ID", payload.buyer.orderReference, "    "),

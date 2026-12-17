@@ -410,7 +410,13 @@ Understøttet i OIOUBL 2.02 og 2.1:
   `PayeeFinancialAccount/ID` med ti cifre og
   `FinancialInstitutionBranch/ID` med fire cifre. Et kortere kontonummer
   venstreudfyldes med nuller. En tilstedeværende dansk IBAN skal være gyldig
-  og svare til den samme registrering og konto.
+  og indeholde samme ti kontocifre. Bankkoden skal svare til reg.nr. med
+  én dokumenteret undtagelse. Danske Bank bruger også koden `3000` for
+  reg.nr. `3409`. Denne kombination kræver BIC `DABADKKK` eller den tilsvarende
+  `DABADKKKXXX`. XML bevarer i begge tilfælde det lokale reg.nr. Se
+  [bankens BIC](https://danskebank.dk/privat/find-hjaelp/betalinger-og-overfoersler/mit-iban-nummer),
+  [eksempel på bankkoden, side 4](https://www.civilstyrelsen.dk/Media/638938701055765838/23-700-07103%20-%20R%20-%20F.pdf#page=4)
+  og [SWIFT om BIC8 og XXX, side 8](https://www.swift.com/sites/default/files/documents/swift_solutions_faq_sepaplus.pdf#page=8).
 - Dansk IBAN med BIC: kode 31, kanal `IBAN`, IBAN som konto-ID og BIC som
   `FinancialInstitutionBranch/FinancialInstitution/ID`; filial-ID udelades.
   IBAN-kontrolsum, format og BIC-format kontrolleres. Udenlandsk IBAN,
@@ -426,6 +432,23 @@ hvor forfald angives i `PaymentMeans/PaymentDueDate` og ikke i headerens
 relevante identitetsfelter afvises før afsendelse. Vareteksten gennemsøges ikke
 for ordet test. En eksisterende submission med en anden XML-hash blokerer en
 ny afsendelse, indtil dens transporthistorik er afklaret.
+
+Brug samme fakturagrundlag i CLI'ens `--input` og MCP's `payload` til
+forhåndskontrol og udstedelse. Angiv indkøbsordren én gang i
+`buyer.orderReference` (fx `"4567890123"`). Angiv købers ordreposition som
+tekst i `lines[].orderLineId` på hver relevant linje (fx `"10"` på første linje).
+Bevar eventuelle foranstillede nuller. XML indeholder positionen i
+`InvoiceLine/OrderLineReference/LineID` og samme ordrenummer som på hovedet i
+`InvoiceLine/OrderLineReference/OrderReference/ID`. Fakturalinjens eget `ID`
+er fortsat dens løbenummer.
+
+Udelad `orderLineId` ved ukendt position. Så udelades hele
+`OrderLineReference` på den linje, og en eventuel hovedordre bevares.
+En tom position eller en position uden hovedordre afvises. Se
+[OIOUBL om ordrelinjer](https://oioubl21.oioubl.dk/classes/da/Invoice.InvoiceLine.OrderLineReference.html)
+og reglerne F-INV142 og F-INV153 i Schematron. Kontrollér både ordren og
+positionerne mod købers bestilling før godkendelse. Ændringer efter
+forhåndskontrollen kræver en ny kontrol.
 
 Kilder: [NemHandels gældende dokumentationsoversigt](https://nemhandel.dk/vejledning-oioubl-dokumentationsoversigt),
 [OIOUBL 2.1-introduktionen](https://oioubl21.oioubl.dk/),
@@ -483,4 +506,6 @@ python scripts/verify-oioubl-schemas.py /tmp/oioubl-matrix /sti/til/udpakket-sch
 ```
 
 Scriptet læser kun genererede syntetiske XML-filer og stopper ved første
-XSD- eller Schematron-fejl. Ingen virksomhedsdata eller providerkald anvendes.
+XSD-fejl, feltfejl eller Schematron-fejl. Det kontrollerer bl.a. køber,
+betaling, beløb og de to ordrepositioner via XML-navnerummene. Ingen
+virksomhedsdata eller providerkald anvendes.
