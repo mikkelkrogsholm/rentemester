@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -30,7 +30,13 @@ describe("EU goods acquisition VAT", () => {
       expect(doc.ok).toBe(true);
       storeViesValidation(db, { vatOrCvr: "DE123456789", valid: true, validatedAt: "2026-08-01T00:00:00.000Z", expiresAt: "2026-12-01T00:00:00.000Z" });
       const input = { transactionDate: "2026-08-01", text: "Synthetic EU purchase", documentId: doc.documentId!, netAmount: 1000, expenseAccountNo: "3010" };
-      expect(postEuGoodsAcquisitionPurchase(db, input).ok).toBe(true);
+      // Check the purchase while the synthetic VIES validation is still valid.
+      setSystemTime(new Date("2026-08-01T12:00:00.000Z"));
+      try {
+        expect(postEuGoodsAcquisitionPurchase(db, input).ok).toBe(true);
+      } finally {
+        setSystemTime();
+      }
 
       // Domestic sale: output VAT 250.
       expect(postJournalEntry(db, {
